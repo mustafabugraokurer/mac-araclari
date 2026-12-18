@@ -640,6 +640,9 @@ class CepApp(NSObject):
         self.panel = PanelController.alloc().init()
         self.panel.kur(self, ShelfView)
         self._kenarlari_kur()
+        # Bildirim kaçarsa diye şeritleri düzenli aralıklarla doğrula
+        self.kenar_timer = NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
+            10.0, self, "kenarKontrol:", None, True)
         self._kisayol_kur()
         self.store.shelf_cleanup()
         if self.store.shelf:
@@ -1242,18 +1245,39 @@ class CepApp(NSObject):
         return True
 
     @objc.python_method
-    def _kenarlari_kur(self):
-        for w in self.edges:
-            w.orderOut_(None)
-        self.edges = []
+    def _beklenen_kenarlar(self):
+        """Şu anki ekran düzenine göre kenar şeritlerinin olması gereken çerçeveleri."""
         W = 4
+        rects = []
         for scr in NSScreen.screens():
             if not self._dis_kenar_mi(scr):
                 continue
             f = scr.frame()
-            h = f.size.height - 120
+            rects.append((f.origin.x + f.size.width - W, f.origin.y + 60, W, f.size.height - 120))
+        return rects
+
+    @objc.python_method
+    def _kenarlar_guncel_mi(self):
+        """Mevcut şeritler ekran düzeniyle birebir eşleşiyor mu?"""
+        mevcut = []
+        for w in self.edges:
+            f = w.frame()
+            mevcut.append((f.origin.x, f.origin.y, f.size.width, f.size.height))
+        beklenen = self._beklenen_kenarlar()
+        if len(mevcut) != len(beklenen):
+            return False
+        return all(abs(a - b) < 1.5
+                   for m, e in zip(sorted(mevcut), sorted(beklenen)) for a, b in zip(m, e))
+
+    @objc.python_method
+    def _kenarlari_kur(self):
+        for w in self.edges:
+            w.orderOut_(None)
+            w.close()
+        self.edges = []
+        for (x, y, W, h) in self._beklenen_kenarlar():
             w = NSWindow.alloc().initWithContentRect_styleMask_backing_defer_(
-                NSMakeRect(f.origin.x + f.size.width - W, f.origin.y + 60, W, h), 0, 2, False)
+                NSMakeRect(x, y, W, h), 0, 2, False)
             w.setReleasedWhenClosed_(False)
             w.setLevel_(3)
             w.setOpaque_(False)
@@ -1267,11 +1291,22 @@ class CepApp(NSObject):
             w.setContentView_(v)
             w.orderFrontRegardless()
             self.edges.append(w)
-        log(f"kenar şeridi: {len(self.edges)} ekran ({len(NSScreen.screens())} monitör)")
+        cerceveler = ", ".join(f"{int(e[0])},{int(e[1])} {int(e[3])}h" for e in self._beklenen_kenarlar())
+        log(f"kenar şeridi: {len(self.edges)} ekran ({len(NSScreen.screens())} monitör) [{cerceveler}]")
 
     def applicationDidChangeScreenParameters_(self, note):
+        # Bildirim geldiğinde macOS ekran bilgisi (çözünürlük/konum) henüz oturmamış olabilir.
+        # Eski bilgiyle kurulan şerit ekranın ortasında ince bir gölge çizgisi olarak kalıyordu;
+        # bu yüzden hemen ve kısa gecikmelerle yeniden kontrol et.
+        self.kenarKontrol_(None)
+        for gecikme in (1.0, 3.0):
+            NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
+                gecikme, self, "kenarKontrol:", None, False)
+
+    def kenarKontrol_(self, timer):
         try:
-            self._kenarlari_kur()
+            if not self._kenarlar_guncel_mi():
+                self._kenarlari_kur()
         except Exception as e:
             log(f"kenar şeridi yenilenemedi: {e}")
 
